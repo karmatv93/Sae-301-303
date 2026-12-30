@@ -1,9 +1,8 @@
-import { Component, ElementRef, OnInit, ViewChild, inject, signal } from '@angular/core';
+import { Component, OnInit, inject, signal } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
 import { FormsModule } from '@angular/forms';
 import { DecimalPipe } from '@angular/common';
 import Chart from 'chart.js/auto';
-import * as L from 'leaflet';
 
 const API = 'http://localhost/sae-gares/back';
 
@@ -13,9 +12,6 @@ const API = 'http://localhost/sae-gares/back';
   templateUrl: './app.html',
 })
 export class App implements OnInit {
-  @ViewChild('carte', { static: true }) zoneCarte!: ElementRef<HTMLDivElement>;
-  @ViewChild('top', { static: true }) zoneTop!: ElementRef<HTMLCanvasElement>;
-  @ViewChild('courbe', { static: true }) zoneCourbe!: ElementRef<HTMLCanvasElement>;
 
   http = inject(HttpClient);
   page = signal('accueil');
@@ -32,9 +28,8 @@ export class App implements OnInit {
   region = '';
   departement = '';
   recherche = '';
+  toutVoir = false;
 
-  carte!: L.Map;
-  points = L.layerGroup();
   graphiqueTop?: Chart;
   graphiqueCourbe?: Chart;
 
@@ -49,11 +44,6 @@ export class App implements OnInit {
   }
 
   ngOnInit() {
-    this.carte = L.map(this.zoneCarte.nativeElement, { preferCanvas: true }).setView([46.6, 2.4], 6);
-    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
-      attribution: '© OpenStreetMap',
-    }).addTo(this.carte);
-    this.points.addTo(this.carte);
     this.lire('region.php', (d) => this.regions.set(d));
     this.lire('departement.php', (d) => this.departements.set(d));
     this.lire('annee.php', (d) => {
@@ -64,43 +54,87 @@ export class App implements OnInit {
   }
 
   departementsVisibles() {
-    return this.departements().filter((d) => !this.region || d.code_region === this.region);
+    const liste = [];
+    for (const d of this.departements()) {
+      if (this.region === '' || d.code_region === this.region) {
+        liste.push(d);
+      }
+    }
+    return liste;
+  }
+
+  zone() {
+    for (const d of this.departements()) {
+      if (d.code === this.departement) return d.nom;
+    }
+    for (const r of this.regions()) {
+      if (r.code === this.region) return r.nom;
+    }
+    return 'France';
+  }
+
+  additionner(liste: any[]) {
+    let somme = 0;
+    for (const g of liste) {
+      somme = somme + Number(g.voyageurs);
+    }
+    return somme;
+  }
+
+  moyenne() {
+    if (this.gares().length === 0) return 0;
+    return this.total() / this.gares().length;
+  }
+
+  part(voyageurs: number) {
+    if (this.total() === 0) return 0;
+    return (Number(voyageurs) / this.total()) * 100;
+  }
+
+  partTop() {
+    return this.part(this.additionner(this.gares().slice(0, 10)));
+  }
+
+  bilan(gare: any) {
+    const debut = gare.frequentation[0];
+    const fin = gare.frequentation[gare.frequentation.length - 1];
+    let evolution = null;
+    if (debut && Number(debut.voyageurs) > 0) {
+      evolution = (Number(fin.voyageurs) / Number(debut.voyageurs) - 1) * 100;
+    }
+    return { debut: debut?.annee, fin: fin?.annee, voyageurs: fin?.voyageurs, evolution: evolution };
   }
 
   charger() {
     const url = `classement.php?annee=${this.annee}&region=${this.region}&departement=${this.departement}`;
     this.lire(url, (d) => {
       this.gares.set(d);
-      this.total.set(d.reduce((somme: number, g: any) => somme + Number(g.voyageurs), 0));
-      this.dessinerCarte();
+      this.total.set(this.additionner(d));
       this.dessinerTop();
     });
   }
 
-  dessinerCarte() {
-    this.points.clearLayers();
-    for (const g of this.gares()) {
-      if (g.latitude === null || g.longitude === null) continue;
-      const nom = document.createElement('span');
-      nom.textContent = g.nom;
-      L.circleMarker([Number(g.latitude), Number(g.longitude)], { radius: 4, color: '#0f4c43' })
-        .bindTooltip(nom)
-        .on('click', () => this.choisir(g))
-        .addTo(this.points);
-    }
-  }
-
   dessinerTop() {
-    const dix = this.gares().slice(0, 10);
+    const noms = [];
+    const nombres = [];
+    for (const g of this.gares().slice(0, 10)) {
+      noms.push(g.nom);
+      nombres.push(Number(g.voyageurs));
+    }
     this.graphiqueTop?.destroy();
-    this.graphiqueTop = new Chart(this.zoneTop.nativeElement, {
+    this.graphiqueTop = new Chart('top', {
       type: 'bar',
       data: {
-        labels: dix.map((g) => g.nom),
-        datasets: [{ label: 'Voyageurs', data: dix.map((g) => Number(g.voyageurs)), backgroundColor: '#0f4c43' }],
+        labels: noms,
+        datasets: [{ label: 'Voyageurs', data: nombres, backgroundColor: '#2f4bdb' }],
       },
-      options: { indexAxis: 'y' },
+      options: { indexAxis: 'y', maintainAspectRatio: false },
     });
+  }
+
+  nombreAffiche() {
+    if (this.toutVoir) return this.gares().length;
+    return 10;
   }
 
   chercher() {
@@ -111,17 +145,35 @@ export class App implements OnInit {
     this.lire(`gare.php?q=${encodeURIComponent(this.recherche)}`, (d) => this.resultats.set(d));
   }
 
+  dejaChoisie(id: number) {
+    for (const g of this.choisies()) {
+      if (g.id === id) return true;
+    }
+    return false;
+  }
+
   choisir(gare: any) {
-    if (this.choisies().some((g) => g.id === gare.id)) return;
+    if (this.dejaChoisie(gare.id)) return;
     if (this.choisies().length === 4) {
       this.message.set('4 gares maximum : videz la comparaison.');
       return;
     }
     this.lire(`frequentation.php?gare=${gare.id}`, (d) => {
-      if (this.choisies().some((g) => g.id === gare.id) || this.choisies().length === 4) return;
-      this.choisies.update((liste) => [...liste, { id: gare.id, nom: gare.nom, frequentation: d }]);
+      if (this.dejaChoisie(gare.id) || this.choisies().length === 4) return;
+      const nouvelle = { id: gare.id, nom: gare.nom, frequentation: d };
+      this.choisies.set([...this.choisies(), nouvelle]);
       this.dessinerCourbe();
     });
+  }
+
+  retirer(id: number) {
+    const reste = [];
+    for (const g of this.choisies()) {
+      if (g.id !== id) reste.push(g);
+    }
+    this.choisies.set(reste);
+    this.message.set('');
+    this.dessinerCourbe();
   }
 
   vider() {
@@ -130,18 +182,24 @@ export class App implements OnInit {
   }
 
   dessinerCourbe() {
-    const couleurs = ['#0f4c43', '#d1495b', '#2a9d5c', '#e09f00'];
+    const couleurs = ['#2f4bdb', '#f4436c', '#2a9d5c', '#e09f00'];
+    const courbes = [];
+    for (const gare of this.choisies()) {
+      const valeurs = [];
+      for (const annee of this.annees()) {
+        let valeur = null;
+        for (const f of gare.frequentation) {
+          if (Number(f.annee) === Number(annee)) valeur = f.voyageurs;
+        }
+        valeurs.push(valeur);
+      }
+      courbes.push({ label: gare.nom, data: valeurs, borderColor: couleurs[courbes.length] });
+    }
     this.graphiqueCourbe?.destroy();
-    this.graphiqueCourbe = new Chart(this.zoneCourbe.nativeElement, {
+    this.graphiqueCourbe = new Chart('courbe', {
       type: 'line',
-      data: {
-        labels: this.annees(),
-        datasets: this.choisies().map((g, i) => ({
-          label: g.nom,
-          borderColor: couleurs[i],
-          data: this.annees().map((a) => g.frequentation.find((f: any) => Number(f.annee) === Number(a))?.voyageurs ?? null),
-        })),
-      },
+      data: { labels: this.annees(), datasets: courbes },
+      options: { maintainAspectRatio: false },
     });
   }
 }

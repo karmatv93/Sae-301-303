@@ -1,5 +1,12 @@
+import { LOCALE_ID } from '@angular/core';
+import { registerLocaleData } from '@angular/common';
+import localeFr from '@angular/common/locales/fr';
 import { bootstrapApplication } from '@angular/platform-browser';
 import { provideHttpClient } from '@angular/common/http';
 import { App } from './app/app';
 
-bootstrapApplication(App, { providers: [provideHttpClient()] });
+registerLocaleData(localeFr);
+
+bootstrapApplication(App, {
+  providers: [provideHttpClient(), { provide: LOCALE_ID, useValue: 'fr' }],
+});
